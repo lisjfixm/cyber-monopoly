@@ -1,13 +1,21 @@
-const CACHE_NAME = 'cyber-monopoly-v1';
-const STATIC_CACHE = [
-  '/',
-  '/manifest.json',
-  '/favicon.svg',
+const CACHE_NAME = 'cyber-monopoly-v4.0.1';
+const RELATIVE_STATIC_ASSETS = [
+  './',
+  './index.html',
+  './manifest.json',
+  './favicon.svg',
 ];
+
+function resolveScopedUrls() {
+  const base = (self.registration && self.registration.scope) || self.location.href;
+  return RELATIVE_STATIC_ASSETS.map((rel) => new URL(rel, base).toString());
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_CACHE))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(resolveScopedUrls().map((u) => cache.add(u)))
+    )
   );
   self.skipWaiting();
 });
@@ -27,28 +35,39 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
 
-  // API 请求走网络，不缓存
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/openapi/')) {
+  // API 與即時通訊請求直連網路，不寫入靜態快取
+  if (
+    url.pathname.includes('/api/') ||
+    url.pathname.includes('/openapi/') ||
+    url.pathname.includes('/socket.io/')
+  ) {
     return;
   }
 
-  // 静态资源：网络优先，失败回退缓存
+  // 靜態資源：網路優先，離線時回退快取
   event.respondWith(
     fetch(request)
       .then((response) => {
-        // 缓存新的响应
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        if (response && response.ok) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
         return response;
       })
-      .catch(() => caches.match(request).then((cached) => {
-        if (cached) return cached;
-        // 导航请求回退到首页（SPA）
-        if (request.mode === 'navigate') {
-          return caches.match('/');
-        }
-        return undefined;
-      }))
+      .catch(() =>
+        caches.match(request).then((cached) => {
+          if (cached) return cached;
+          if (request.mode === 'navigate') {
+            const base = (self.registration && self.registration.scope) || self.location.href;
+            return (
+              caches.match(new URL('./index.html', base).toString()) ||
+              caches.match(new URL('./', base).toString())
+            );
+          }
+          return undefined;
+        })
+      )
   );
 });
